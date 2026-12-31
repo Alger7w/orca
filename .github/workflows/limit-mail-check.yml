@@ -1,0 +1,117 @@
+name: Limit and mail check
+on:
+  push:
+    branches: [check-limit-mail-99167-review]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-15, windows-2025]
+        ref: [fix]
+        delay: [0, 4]
+        restart: [0, 1]
+        exclude:
+          - { delay: 0, restart: 1 }
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      WAY: shared
+      MAIL: '1'
+      RESTART: ${{ matrix.restart }}
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_TELEMETRY_DISABLED: '1'
+      ORCA_BUILD_OUTPUT_CACHE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Take plain main as the control
+        if: matrix.ref == 'main'
+        shell: bash
+        run: |
+          git fetch -q --depth 1 origin 5ca9c8b23832fa6eec7fc2c7d8711efb586ca9ee
+          cp -r config/scripts/limit-check "$RUNNER_TEMP/limit-check"
+          git checkout -q FETCH_HEAD
+          mkdir -p config/scripts && cp -r "$RUNNER_TEMP/limit-check" config/scripts/limit-check
+          git log -1 --format=%H
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Build CLI
+        run: pnpm build:cli > cli.log 2>&1
+      - name: Build desktop
+        run: pnpm run build:electron-vite --mode e2e > build.log 2>&1
+      - name: Set the wait before the limit reply
+        shell: bash
+        run: |
+          for f in provider linux-provider; do sed -i.bak "s/time.sleep(4)/time.sleep(${{ matrix.delay }})/" config/scripts/limit-check/$f.py; done
+          grep -c 'time.sleep(${{ matrix.delay }})' config/scripts/limit-check/provider.py
+      - name: Exercise limit recovery
+        env:
+          CASE: journey
+          RUNNER_ENVIRONMENT_KIND: ${{ runner.environment }}
+        run: if [[ "$RUNNER_OS" == "macOS" ]]; then python3 config/scripts/limit-check/check.py; else python config/scripts/limit-check/check.py; fi
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [fix]
+        delay: [0, 4]
+        restart: [0, 1]
+        exclude:
+          - { delay: 0, restart: 1 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      WAY: shared
+      MAIL: '1'
+      RESTART: ${{ matrix.restart }}
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_TELEMETRY_DISABLED: '1'
+      ORCA_BUILD_OUTPUT_CACHE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Take plain main as the control
+        if: matrix.ref == 'main'
+        shell: bash
+        run: |
+          git fetch -q --depth 1 origin 5ca9c8b23832fa6eec7fc2c7d8711efb586ca9ee
+          cp -r config/scripts/limit-check "$RUNNER_TEMP/limit-check"
+          git checkout -q FETCH_HEAD
+          mkdir -p config/scripts && cp -r "$RUNNER_TEMP/limit-check" config/scripts/limit-check
+          git log -1 --format=%H
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Prepare isolated desktop
+        env:
+          KIND: ${{ runner.environment }}
+        run: |
+          sudo apt-get update > apt.log 2>&1
+          sudo apt-get install -y bubblewrap dbus-x11 gnome-keyring libsecret-tools xvfb > packages.log 2>&1
+          bash config/scripts/limit-check/kit-linux > kit.log 2>&1
+      - name: Package desktop
+        run: |
+          pnpm -C mobile install --frozen-lockfile > mobile.log 2>&1
+          bash config/scripts/limit-check/package-linux
+      - name: Set the wait before the limit reply
+        shell: bash
+        run: |
+          for f in provider linux-provider; do sed -i.bak "s/time.sleep(4)/time.sleep(${{ matrix.delay }})/" config/scripts/limit-check/$f.py; done
+          grep -c 'time.sleep(${{ matrix.delay }})' config/scripts/limit-check/provider.py
+      - name: Exercise limit recovery
+        run: |
+          mkdir -p dist/old-app
+          bash config/scripts/limit-check/run-linux
