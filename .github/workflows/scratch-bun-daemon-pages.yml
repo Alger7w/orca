@@ -1,0 +1,50 @@
+# SCRATCH, never merged: which program pages the small terminal service keeps
+name: scratch bun daemon pages
+on:
+  push:
+    branches: [nwparker/scratch-bun-daemon-linux]
+    paths: [lab/svc/pages.json]
+permissions: { contents: read, actions: read }
+env: { ORCA_BACKGROUND_LAUNCH: '1', ORCA_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', V: 1.4.329-hourly.202612310802, GH_TOKEN: '${{ github.token }}' }
+jobs:
+  svc:
+    strategy: { fail-fast: false, matrix: { arch: [x64, arm64] } }
+    name: pages ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env: { ARCH: '${{ matrix.arch }}' }
+    steps:
+      - uses: actions/checkout@v6
+        with: { sparse-checkout: lab, persist-credentials: false }
+      - uses: actions/download-artifact@v7
+        with: { name: 'small-${{ matrix.arch }}', path: /tmp/small, run-id: 52941840989, github-token: '${{ github.token }}' }
+      - name: Prepare
+        run: |
+          set -euo pipefail
+          D=$([ $ARCH = arm64 ] && echo arm64 || echo amd64); mkdir -p ~/out ~/pkg
+          gh release download v$V -R stablyai/orca-hourly -p "orca-ide_${V}_$D.deb" -D ~/pkg
+          sudo apt-get update -qq; sudo apt-get install -y -qq xvfb openbox strace ~/pkg/orca-ide_${V}_$D.deb > ~/out/apt.log 2>&1
+          B=/opt/Orca/resources/runtime/bun-aot; sudo mkdir -p /opt/Orca/lab/small; sudo cp $B/orca-runtime /opt/Orca/lab/orca-runtime; sudo install -m755 /tmp/small/orca-daemon-runtime /opt/Orca/lab/small/orca-runtime
+          printf '%s\n' '#!/bin/sh' 'case "$2" in *daemon-entry*) exec /opt/Orca/lab/small/orca-runtime "$@";; esac' 'exec /opt/Orca/lab/orca-runtime "$@"' > /tmp/dispatch; chmod 755 /tmp/dispatch
+          { sha256sum ~/pkg/* $B/orca-runtime /opt/Orca/lab/small/orca-runtime; ls -l $B /opt/Orca/lab/small; du -sm /opt/Orca; lscpu; free -m; uname -r; } | tee ~/out/host.txt
+          echo '127.0.0.1 raw.githubusercontent.com' | sudo tee -a /etc/hosts; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger runner; sleep 3
+          (cd lab/svc; npm init -y >/dev/null; npm install --no-audit --no-fund --silent playwright-core@1.64.1)
+          (Xvfb :99 -screen 0 1600x1000x24 >/dev/null 2>&1 &); sleep 2; (DISPLAY=:99 openbox >/dev/null 2>&1 &)
+      - name: Run
+        env: { DISPLAY: ':99', PW_TEST_SCREENSHOT_NO_FONTS_READY: '1' }
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) LAB_XDG=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+          B=/opt/Orca/resources/runtime/bun-aot; red=0; i=0
+          for s in small:65536 small:4096 bun:65536 bun:4096 node:65536; do
+            i=$((i+1)); arm=${s%:*}; export AROUND=${s#*:} ARM=$arm LABHOME=$HOME/p/$i OUT=$HOME/out/$i-$arm-${s#*:} APPBIN=/opt/Orca/orca-ide; mkdir -p $LABHOME $OUT; echo "=== $i $s"
+            if [ $ARM = small ]; then sudo install -m755 /tmp/dispatch $B/orca-runtime; else sudo install -m755 /opt/Orca/lab/orca-runtime $B/orca-runtime; fi
+            timeout 900 node lab/svc/pages.mjs < /dev/null || red=1
+            pkill -9 -f daemon-entry || true; pkill -9 -f orca-terminal-host || true; pkill -9 -x orca-ide || true; sleep 3; rm -rf $LABHOME || true
+          done
+          H=$HOME/alone; mkdir -p $H/run $H/ud; echo tok > $H/run/t; S=/opt/Orca/lab/small/orca-runtime
+          (cd $H; timeout 12 env -i HOME=$H PATH=/usr/bin:/bin LANG=C.UTF-8 ORCA_USER_DATA=$H/ud ORCA_USER_DATA_PATH=$H/ud TMPDIR=$H/run BUN_OPTIONS=--smol strace -f -tt -o ~/out/strace.txt $S --orca-internal-child daemon-entry --socket $H/run/s --token $H/run/t --pid-record $H/run/p --launch-nonce n1 --entry-path $S --app-version 0 --spawner-exec-path $S) || true
+          exit $red
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: 'pages-${{ matrix.arch }}', path: ~/out, retention-days: 14 }
