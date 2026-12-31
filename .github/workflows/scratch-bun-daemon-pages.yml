@@ -5,7 +5,14 @@ on:
     branches: [nwparker/scratch-bun-daemon-linux]
     paths: [lab/svc/pages.json]
 permissions: { contents: read, actions: read }
-env: { ORCA_BACKGROUND_LAUNCH: '1', ORCA_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', V: 1.4.329-hourly.202612310802, GH_TOKEN: '${{ github.token }}' }
+env:
+  {
+    ORCA_BACKGROUND_LAUNCH: '1',
+    ORCA_TELEMETRY_DISABLED: '1',
+    DO_NOT_TRACK: '1',
+    V: 1.4.329-hourly.202612310802,
+    GH_TOKEN: '${{ github.token }}'
+  }
 jobs:
   svc:
     strategy: { fail-fast: false, matrix: { arch: [x64, arm64] } }
@@ -17,7 +24,34 @@ jobs:
       - uses: actions/checkout@v6
         with: { sparse-checkout: lab, persist-credentials: false }
       - uses: actions/download-artifact@v7
-        with: { name: 'small-${{ matrix.arch }}', path: /tmp/small, run-id: 52941840989, github-token: '${{ github.token }}' }
+        with:
+          {
+            name: 'small-${{ matrix.arch }}',
+            path: /tmp/small,
+            run-id: 52941840989,
+            github-token: '${{ github.token }}'
+          }
+      - uses: actions/checkout@v6
+        with:
+          { path: src, ref: 5a7bf1700534440f9c5b29db4c81468ea1fc9653, persist-credentials: false }
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+        with: { install: false, package_json_file: src/package.json }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version-file: src/package.json, package-manager-cache: false }
+      - name: Recorder and the no-read-ahead variant
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/v; R=$PWD/src; cd src; pnpm install --frozen-lockfile --ignore-scripts > /tmp/pnpm.log; pnpm rebuild bun; pnpm run build:packages; cd ..
+          node lab/svc/build.mjs $R /tmp/v/record record 2>/dev/null
+          cp $R/config/scripts/desktop-build/orca-runtime-core-dump.ts /tmp/keep.ts
+          python3 - $R/config/scripts/desktop-build/orca-runtime-core-dump.ts <<'P'
+          import sys
+          p=sys.argv[1]; t=open(p).read()
+          a="      const match = ANONYMOUS_WRITABLE_MAPPING.exec(line)\n"; assert a in t
+          t=t.replace(a,"      const file = /^([0-9a-f]+)-([0-9a-f]+) r-.*\\/orca-runtime$/.exec(line)\n      if (file) {\n        const from = BigInt(`0x${file[1]}`)\n        madvise(from, BigInt(`0x${file[2]}`) - from, 1)\n        continue\n      }\n"+a)
+          open(p,'w').write(t)
+          P
+          node lab/svc/build.mjs $R /tmp/v/random plain 2>/dev/null; cp $R/config/scripts/desktop-build/orca-runtime-core-dump.ts /tmp/random.ts; cp /tmp/keep.ts $R/config/scripts/desktop-build/orca-runtime-core-dump.ts; ls -l /tmp/v
       - name: Prepare
         run: |
           set -euo pipefail
@@ -36,14 +70,20 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR=/run/user/$(id -u) LAB_XDG=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
           B=/opt/Orca/resources/runtime/bun-aot; red=0; i=0
-          for s in small:65536 small:4096 bun:65536 bun:4096 node:65536; do
-            i=$((i+1)); arm=${s%:*}; export AROUND=${s#*:} ARM=$arm LABHOME=$HOME/p/$i OUT=$HOME/out/$i-$arm-${s#*:} APPBIN=/opt/Orca/orca-ide; mkdir -p $LABHOME $OUT; echo "=== $i $s"
-            if [ $ARM = small ]; then sudo install -m755 /tmp/dispatch $B/orca-runtime; else sudo install -m755 /opt/Orca/lab/orca-runtime $B/orca-runtime; fi
+          L=/opt/Orca/lab; one() { # name program pageout
+            i=$((i+1)); sudo install -m755 $2 $L/small/orca-runtime; sudo install -m755 /tmp/dispatch $B/orca-runtime; sync
+            export AROUND=65536 ARM=small PAGEOUT=$3 LABHOME=$HOME/p/$i OUT=$HOME/out/$i-$1 APPBIN=/opt/Orca/orca-ide; mkdir -p $LABHOME $OUT; echo "=== $i $1"
             timeout 900 node lab/svc/pages.mjs < /dev/null || red=1
             pkill -9 -f daemon-entry || true; pkill -9 -f orca-terminal-host || true; pkill -9 -x orca-ide || true; sleep 3; rm -rf $LABHOME || true
-          done
-          H=$HOME/alone; mkdir -p $H/run $H/ud; echo tok > $H/run/t; S=/opt/Orca/lab/small/orca-runtime
-          (cd $H; timeout 12 env -i HOME=$H PATH=/usr/bin:/bin LANG=C.UTF-8 ORCA_USER_DATA=$H/ud ORCA_USER_DATA_PATH=$H/ud TMPDIR=$H/run BUN_OPTIONS=--smol strace -f -tt -o ~/out/strace.txt $S --orca-internal-child daemon-entry --socket $H/run/s --token $H/run/t --pid-record $H/run/p --launch-nonce n1 --entry-path $S --app-version 0 --spawner-exec-path $S) || true
+          }
+          mkdir -p /tmp/ord; chmod 777 /tmp/ord; cp /tmp/dispatch /tmp/plain-dispatch
+          sed -i 's|exec /opt/Orca/lab/small/orca-runtime|BUN_AOT_ORDER_OUT=/tmp/ord/$$.order exec /opt/Orca/lab/small/orca-runtime|' /tmp/dispatch
+          one record /tmp/v/record ''; ls -l /tmp/ord; cp -r /tmp/ord ~/out/ord; cp /tmp/plain-dispatch /tmp/dispatch
+          R=$PWD/src; node lab/svc/build.mjs $R /tmp/v/new.order merge x $(ls -S /tmp/ord/*.order); cp /tmp/v/new.order ~/out/
+          node lab/svc/build.mjs $R /tmp/v/order plain /tmp/v/new.order 2>/dev/null; cp /tmp/random.ts $R/config/scripts/desktop-build/orca-runtime-core-dump.ts
+          node lab/svc/build.mjs $R /tmp/v/both plain /tmp/v/new.order 2>/dev/null; ls -l /tmp/v
+          one base /tmp/small/orca-daemon-runtime 1; one order /tmp/v/order ''; one random /tmp/v/random ''; one both /tmp/v/both ''
+          cp /tmp/v/order /tmp/v/both ~/out/ || red=1
           exit $red
       - if: always()
         uses: actions/upload-artifact@v7

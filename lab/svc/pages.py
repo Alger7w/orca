@@ -1,6 +1,10 @@
 """Root only: file pages of a process. Which pages of its program file a process has mapped, by section and by .bun part; and which are in the page cache."""
 import sys,struct,os,mmap,ctypes,json,re
 pid,exe=int(sys.argv[1]),sys.argv[2]; P=4096
+# Before this script reads the file itself.
+libc=ctypes.CDLL(None,use_errno=True); f=open(exe,'rb'); L=os.path.getsize(exe); mm=mmap.mmap(f.fileno(),0,flags=mmap.MAP_PRIVATE,prot=mmap.PROT_READ|mmap.PROT_WRITE)
+n=(L+P-1)//P; vec=(ctypes.c_ubyte*n)(); libc.mincore.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_void_p]
+base=ctypes.addressof(ctypes.c_char.from_buffer(mm)); libc.mincore(base,L,vec); cached={i for i in range(n) if vec[i]&1}
 d=open(exe,'rb').read()
 shoff,=struct.unpack_from('<Q',d,40); shn,shstr=struct.unpack_from('<HH',d,60)
 S=[struct.unpack_from('<IIQQQQIIQQ',d,shoff+i*64) for i in range(shn)]
@@ -17,9 +21,6 @@ with open(f'/proc/{pid}/pagemap','rb',0) as pm:
     for i in range(len(buf)//8):
       v,=struct.unpack_from('<Q',buf,i*8)
       if v>>63: pres[(off//P)+i]=(m[3],bool(v>>61&1))
-libc=ctypes.CDLL(None,use_errno=True); f=open(exe,'rb'); mm=mmap.mmap(f.fileno(),0,flags=mmap.MAP_PRIVATE,prot=mmap.PROT_READ|mmap.PROT_WRITE)
-n=(len(d)+P-1)//P; vec=(ctypes.c_ubyte*n)(); libc.mincore.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_void_p]
-base=ctypes.addressof(ctypes.c_char.from_buffer(mm)); libc.mincore(base,len(d),vec); cached={i for i in range(n) if vec[i]&1}
 def secof(p):
   best=None;ov=0
   for nm,addr,off,sz,t in sec:
