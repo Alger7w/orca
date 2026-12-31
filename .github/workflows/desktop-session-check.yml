@@ -1,0 +1,77 @@
+name: Desktop session check
+on:
+  push:
+    branches: [tmp/desktop-hidden-tab-a]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, flows: 'limit window', revision: a1eff413a8b0bb81f46c13a0af2a51e4b896b166 }
+          - { os: ubuntu-24.04, flows: 'limit window', revision: a6b402368c8adb36f83cdbb7de2d37174d7e7a08 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      APP_COMMIT: ${{ matrix.revision }}
+      FLOWS: ${{ matrix.flows }}
+      CASE: inherited
+      CHECK_EXIT: real
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - run: cp -r .github/app-check "$RUNNER_TEMP/app-check"
+      - uses: actions/checkout@v6
+        with: { ref: '${{ matrix.revision }}', persist-credentials: false }
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          restore-xterm-build: 'true'
+          native-runtime: electron
+          persist-native-cache: 'false'
+      - run: pnpm run build:cli && pnpm run build:electron-vite
+      - name: Build hook
+        if: runner.os == 'Windows'
+        run: |
+          node config/scripts/native-build/windows/build-windows-agent-hook.mjs
+          mkdir -p node_modules/electron/dist/resources/bin && cp native/windows-agent-hook/.build/orca-agent-hook.exe node_modules/electron/dist/resources/bin/
+      - name: Close the network and block the credential store
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content native/windows-security/index.js "`nfor (const n of ['readGenericCredential','writeGenericCredential','compareAndWriteGenericCredential']) module.exports[n] = () => { require('node:fs').appendFileSync(process.env.QA_CREDENTIAL_LOG, n + '\n'); throw new Error('blocked for this check') }"
+          Set-NetFirewallProfile -All -Enabled True
+          $programs = @((Get-Command node).Source, "$PWD\node_modules\electron\dist\electron.exe")
+          $programs += Get-ChildItem 'C:\Program Files (x86)\Microsoft\Edge\Application','C:\Program Files\Google\Chrome\Application','C:\Program Files\Mozilla Firefox' -Filter *.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
+          $programs += "$PWD\node_modules\electron\dist\resources\bin\orca-agent-hook.exe"
+          foreach ($flow in 'limit','window') { $programs += "$env:RUNNER_TEMP\out\$flow\inherited\fixture-runtime\claude.exe" }
+          foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
+          "$($programs.Count) programs may only reach this machine"
+      - name: Exercise Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          test -x /usr/bin/gnome-keyring-daemon || (sudo apt-get update -qq && sudo apt-get install --no-install-recommends -y gnome-keyring)
+          script="$RUNNER_TEMP/app-check"
+          mkdir -p "$script/none"
+          rc=0; port=9550
+          for flow in $FLOWS;do
+            port=$((port+30))
+            run="$RUNNER_TEMP/out/$flow/$CASE"
+            mkdir -p "$run/home" "$run/run"
+            chmod 700 "$run/run"
+            sudo unshare -n bash -c 'ip link set lo up; exec "$@"' _ sudo -u "$(id -un)" env -i PATH="$PATH" USER="$(id -un)" LOGNAME="$(id -un)" HOME="$run/home" XDG_RUNTIME_DIR="$run/run" XDG_DATA_DIRS="$script/none" XDG_CONFIG_HOME="$run/home/.config" XDG_DATA_HOME="$run/home/.local/share" LANG=C.UTF-8 RUNNER_TEMP="$RUNNER_TEMP" APP_COMMIT="$APP_COMMIT" FLOW="$flow" BASE_PORT="$port" CASE="$CASE" ORCA_BACKGROUND_LAUNCH=1 dbus-run-session --config-file="$script/bus.conf" -- bash "$script/key.sh" xvfb-run -a -s "-screen 0 1440x960x24 -nolisten tcp" node "$script/cross.mjs" || rc=1
+          done
+          exit "$rc"
+      - name: Exercise Mac and Windows
+        if: runner.os != 'Linux'
+        run: |
+          rc=0
+          port=9550; for flow in $FLOWS;do port=$((port+40)); FLOW=$flow BASE_PORT=$port node "$RUNNER_TEMP/app-check/cross.mjs" || rc=1;done
+          exit "$rc"
