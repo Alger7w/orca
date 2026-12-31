@@ -81,8 +81,6 @@ export type BotTurnGiven = BotTurnSkills & {
   idleItems: string | null
   /** Persisted person-turn count for the unanswered-question reminder; null: none yet. */
   personTurns: string | null
-  /** The key of the Needs you list in the agent's context; null: not known to be there. */
-  needsYou: string | null
   /** True once a turn carrying first-run rules was actually taken in this conversation. */
   firstRunRulesGiven: boolean
   /** The record's version when `memory` was set, or when a turn started that could not read the file: a
@@ -188,7 +186,6 @@ export function launchedBotTurnGiven(launch: {
     carried: kept?.carried ?? [],
     idleItems: resumedKey('idleItems'),
     personTurns: resumedKey('personTurns'),
-    needsYou: null,
     firstRunRulesGiven: kept?.firstRunRulesGiven ?? false,
     memoryRecord: launch.memoryRecord,
     memoryAtStart: null,
@@ -268,7 +265,6 @@ export function clearedBotTurnFiles(
     carried: entry.carried.flatMap(({ id, orcaRules }) => (orcaRules ? [{ id, orcaRules }] : [])),
     idleItems: null,
     personTurns: null,
-    needsYou: null,
     firstRunRulesGiven: false,
     skills: skillsAfterCompaction(entry),
     lastHad: {

@@ -5,6 +5,7 @@ import { canonicalOrcaSessionId } from '../../runtime/orchestration/addressing/s
 import { BOT_ORCA_CLI } from './bot-orca-cli-command'
 import { fenceQuotedText } from '#shared/quoted-text-fence'
 import type { BotAgent } from '#shared/bot-types'
+import { reportsCompactions } from './once-per-context'
 import type { BotNeedsYouItem } from '../chats/bot-active-work'
 import type { BotTurnNote } from '../items/bot-idle-items-note'
 
@@ -45,9 +46,6 @@ export function botUnansweredQuestionNote(
 
 const PERSON_TURNS_MEMO_MAX = 500
 
-/** Only these tell Orca of every compaction; another agent may have lost the list without a word. */
-const REPORTS_COMPACTIONS: ReadonlySet<BotAgent> = new Set(['claude', 'codex'])
-
 /** For an owner chat's turn: its own Needs you items, so an answer the owner gives in chat clears the
  *  item. Whole once per context (`said` null: not known to be in it), then only when a question the chat
  *  didn't ask itself comes, changes or goes: its own are in front of it, and `item show` says which are
@@ -64,7 +62,7 @@ export function botNeedsYouInChatNote(
   const own = needsYou
     .filter((item) => item.chatId === root)
     .toSorted((a, b) => a.number - b.number)
-  const once = agent !== undefined && REPORTS_COMPACTIONS.has(agent)
+  const once = reportsCompactions(agent)
   const key = JSON.stringify(
     own.filter((item) => !once || !item.chatAsked).map((item) => [item.number, item.key])
   )

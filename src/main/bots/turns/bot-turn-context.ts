@@ -39,6 +39,8 @@ import {
   rewoundBotTurnFiles,
   runningBotTurn
 } from './bot-turn-given'
+import { agentMailRuleNote } from './agent-mail-rule-note'
+import { createOncePerContext } from './once-per-context'
 import { NO_BOT_CHAT_JOURNAL } from './bot-turn-rows'
 import { endBotTurnMemory } from '../soul-memory/bot-turn-end-memory'
 import type { BotAgent } from '#shared/bot-types'
@@ -84,6 +86,7 @@ export function createBotTurnContext(
   // Per session, in memory: after a host restart, `launched` says what the relaunched agent read.
   const given = new Map<string, Given>()
   const compactions = new Map<string, number>()
+  const once = createOncePerContext()
   /** What a chat compacted before its first launch here held, so its resend isn't called an edit. */
   const heldAtRest = new Map<string, AgentSessionBotContextKeys>()
   const compactionGeneration = (sessionId: string) => compactions.get(sessionId) ?? 0
@@ -163,8 +166,13 @@ export function createBotTurnContext(
       return null
     }
     const gen = compactionGeneration(sessionId)
-    update(sessionId, rewoundBotTurnFiles(stored, held, context))
-    const recorded = given.get(sessionId) ?? stored
+    const rewound = rewoundBotTurnFiles(stored, held, context)
+    if (Object.keys(rewound).length > 0) {
+      once.forget(sessionId)
+      update(sessionId, rewound)
+    }
+    const needsYou = once.read(sessionId)
+    const recorded = { ...(given.get(sessionId) ?? stored), needsYou: needsYou.key }
     const receiptVersion = record.version(stored.botId)
     const noteId = personTurn ? id : undefined
     const [entry, files, topics, work, recent, unanswered] = await Promise.all([
@@ -210,7 +218,7 @@ export function createBotTurnContext(
       uncertain: () => {
         noteBotPromptUpdates(entry, home.carried)
         if (unanswered?.needsYou) {
-          update(sessionId, { needsYou: null })
+          once.forget(sessionId)
         }
         if (!lists || !isCurrent()) {
           return undefined
@@ -222,13 +230,14 @@ export function createBotTurnContext(
         // Even when stale: the receipt is written either way, and must be taken back with the send.
         carry(sessionId, id, carriedBotTurn(home, skillsNow, rules, unanswered))
         noteBotPromptUpdates(entry, home.carried)
-        if (unanswered?.needsYou) {
-          // Another send or a compaction since: whether the chat has this list is unknown.
-          const sure = isCurrent() && given.get(sessionId)?.needsYou === recorded.needsYou
-          update(sessionId, { needsYou: sure ? unanswered.needsYou : null })
-        }
         if (!isCurrent()) {
+          if (unanswered?.needsYou) {
+            once.forget(sessionId)
+          }
           return
+        }
+        if (unanswered?.needsYou) {
+          needsYou.given(unanswered.needsYou)
         }
         update(sessionId, {
           ...home.given(),
@@ -242,11 +251,13 @@ export function createBotTurnContext(
     return withOrcaRules(sessionId, entry, held, plan, id)
   }
   const chat: Omit<BotTurnContext, 'workerLaunched'> = {
+    starting: once.forget,
     launched: (sessionId, botId, folder, files, delivered, orcaRules, resumed, recordedKeys) => {
       if (!resumed) {
         turnEnd.clear(sessionId)
         firstRunEnd.clear(sessionId)
       }
+      once.forget(sessionId)
       record.started(botId, files.memory)
       given.set(
         sessionId,
@@ -291,11 +302,17 @@ export function createBotTurnContext(
         ? { ...botLaunchedInstructions(entry.orcaRules), botContextKeys: entry.launchedHomeKeys }
         : null
     },
-    providerDisconnected: (sessionId) =>
-      update(sessionId, { lists: unknownBotLists(), needsYou: null }),
+    // A bot's opening has it.
+    mailRule: (sessionId, ...mail) =>
+      given.has(sessionId) ? null : agentMailRuleNote(once, sessionId, ...mail),
+    providerDisconnected: (sessionId) => {
+      once.forget(sessionId)
+      update(sessionId, { lists: unknownBotLists() })
+    },
     openedInstructions: (id, prompt) => update(id, openedBotPrompt(given.get(id), prompt)),
     compacted: (sessionId, held, liveContext) => {
       compactions.set(sessionId, (compactions.get(sessionId) ?? 0) + 1)
+      once.forget(sessionId)
       const entry = given.get(sessionId)
       if (entry) {
         update(sessionId, clearedBotTurnFiles(entry, liveContext))
@@ -305,6 +322,7 @@ export function createBotTurnContext(
     },
     compactionGeneration,
     unrun: (sessionId, id) => {
+      once.forget(sessionId)
       const entry = given.get(sessionId)
       const withdrawn = entry && unrunBotTurn(entry, id)
       if (!withdrawn) {

@@ -15,7 +15,6 @@ export type BotTurnCarried = {
   firstRunRules?: boolean
   orcaRules?: boolean
   idleItems?: boolean
-  needsYou?: boolean
   /** Forgets that its notes were said. */
   unsayNote?: () => void
 }
@@ -36,7 +35,6 @@ export function carriedBotTurn(
     skills: skills !== null,
     firstRunRules: firstRunRules !== null,
     idleItems: note?.idleKey !== undefined,
-    needsYou: note?.needsYou !== undefined,
     unsayNote: note?.unsay
   }
 }
@@ -96,7 +94,6 @@ export function unrunBotTurn(
         ? { firstRunRulesGiven: carried.some((turn) => turn.firstRunRules) }
         : {}),
       ...(sent?.idleItems ? { idleItems: '[]' } : {}),
-      ...(sent?.needsYou ? { needsYou: null } : {}),
       ...(orcaRules ? { orcaRules: { ...entry.orcaRules, held: null, recorded: UNKNOWN_KEY } } : {})
     },
     context: { keys, ...(orcaRules ? { instructionsKey: UNKNOWN_KEY } : {}) }
