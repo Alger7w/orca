@@ -97,6 +97,7 @@ describe('agent MCP config discovery and move', () => {
       JSON.stringify({
         mcpServers: {
           github: { type: 'http', url: GITHUB, disabled: true },
+          calendar: { type: 'http', url: 'https://calendar.example/mcp' },
           'antigravity-only': {
             type: 'http',
             url: 'https://antigravity-only.example/mcp',
@@ -118,6 +119,7 @@ describe('agent MCP config discovery and move', () => {
 
     expect(github.agents).toEqual(['claude', 'codex'])
     expect(github.removesFrom).toEqual(['claude', 'codex'])
+    expect(rows.find((row) => row.name === 'calendar')?.agents).toEqual(['antigravity'])
     expect(rows.some((row) => row.name === 'antigravity-only')).toBe(false)
 
     const scope = await copyAgentMcpServer(host, github.key, async (_server, scope) => scope)
